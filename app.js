@@ -184,6 +184,12 @@ function viewHome() {
         ? '<p>مفيش أجهزة واقفة في المحل. دوس «جهاز جديد» عشان تسجّل أول جهاز.</p>'
         : '<div class="rp-list">' + active.map(function (r) { return itemHtml(r, true); }).join('') + '</div>';
     html += groupHtml('الأجهزة في المحل', list, true);
+    html += groupHtml('النسخة الاحتياطية',
+        '<p>حمّل كل السجلات في ملف يتفتح بالإكسل وخليه عندك. لو بيانات الموبايل اتمسحت أو غيّرت الموبايل، ارجّعها من نفس الملف.</p>' +
+        '<div class="actions"><button type="button" class="btn btn-secondary" id="dl-backup">حمّل نسخة احتياطية (Excel)</button>' +
+        '<button type="button" class="btn btn-ghost" id="restore-btn">استرجاع من ملف</button></div>' +
+        '<input type="file" id="restore-file" accept=".csv,text/csv" style="display:none">' +
+        '<div id="backup-msg"></div>', true);
     return html;
 }
 
@@ -254,7 +260,8 @@ function viewDevice(id) {
     }
     html += groupHtml('رسالة الواتساب', wa, true);
     html += groupHtml('الستيكر', '<div class="rp-sticker-wrap">' + stickerHtml(rec) + '</div>' +
-        '<p class="caption">خود سكرين شوت للستيكر واطبعه من تطبيق الطابعة الحرارية. الرقم المكتوب ينفع تدخل بيه من شاشة «مسح» من غير ما تمسح الباركود.</p>', true);
+        '<div class="actions"><button type="button" class="btn btn-secondary" id="dl-sticker">نزّل الستيكر صورة (مقاس ٦×٤ سم، جاهزة للطباعة)</button></div>' +
+        '<p class="caption">الصورة بتتنزّل بمقاس ستيكر ٦×٤ سم على طول، أو خود سكرين شوت واطبعه من تطبيق الطابعة الحرارية. الرقم المكتوب ينفع تدخل بيه من شاشة «مسح» من غير ما تمسح الباركود.</p>', true);
     html += groupHtml('تعديل البيانات', '<button type="button" class="btn btn-secondary" data-nav="#/edit/' + encodeURIComponent(rec.i) + '">عدّل بيانات الجهاز</button>', true);
     html += groupHtml('', '<button type="button" class="btn btn-ghost" data-nav="#/">رجوع للرئيسية</button>', false);
     return html;
@@ -263,6 +270,11 @@ function viewDevice(id) {
 function bindDevice(id) {
     var rec = findRec(id);
     if (!rec) return;
+    var dlSt = document.getElementById('dl-sticker');
+    if (dlSt) dlSt.addEventListener('click', function () {
+        var cur = findRec(id);
+        if (cur) downloadSticker(cur);
+    });
     Array.prototype.forEach.call(document.querySelectorAll('[data-status]'), function (btn) {
         btn.addEventListener('click', function () {
             var s = btn.getAttribute('data-status');
@@ -410,6 +422,169 @@ function viewReport() {
     return html;
 }
 
+
+/* ---------- النسخ الاحتياطي ---------- */
+var CSV_COLS = ['id', 'name', 'phone', 'brand', 'size', 'fault', 'price', 'expenses', 'received', 'status', 'ready', 'delivered', 'notes'];
+
+function backupCsv() {
+    var q = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    var lines = [CSV_COLS.map(q).join(',')];
+    allRecords().forEach(function (r) {
+        lines.push([r.i, r.n, r.p, r.b, r.z, r.f, r.c, r.x, r.d, STATUS_LABEL[r.s] || r.s, r.rd, r.dd, r.o].map(q).join(','));
+    });
+    return '\ufeff' + lines.join('\r\n');
+}
+
+function parseCsv(text) {
+    text = String(text || '').replace(/^\ufeff/, '');
+    var rows = [], row = [], cur = '', inQ = false;
+    for (var i = 0; i < text.length; i++) {
+        var ch = text[i];
+        if (inQ) {
+            if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inQ = false; }
+            else cur += ch;
+        } else if (ch === '"') inQ = true;
+        else if (ch === ',') { row.push(cur); cur = ''; }
+        else if (ch === '\n' || ch === '\r') {
+            if (ch === '\r' && text[i + 1] === '\n') i++;
+            row.push(cur); cur = '';
+            if (row.length > 1 || row[0] !== '') rows.push(row);
+            row = [];
+        } else cur += ch;
+    }
+    if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+    return rows;
+}
+
+function restoreCsv(text) {
+    var rows = parseCsv(text);
+    if (rows.length < 2 || rows[0][0] !== 'id') throw new Error('bad file');
+    var revStatus = {};
+    Object.keys(STATUS_LABEL).forEach(function (k) { revStatus[STATUS_LABEL[k]] = k; });
+    var recs = [], maxSeq = 1000;
+    for (var i = 1; i < rows.length; i++) {
+        var r = rows[i];
+        if (!r[0]) continue;
+        recs.push({
+            i: r[0], n: r[1] || '', p: r[2] || '', b: r[3] || '', z: r[4] || '', f: r[5] || '',
+            c: r[6] || '', x: r[7] || '', d: r[8] || todayStr(), s: revStatus[r[9]] || r[9] || 'received',
+            rd: r[10] || '', dd: r[11] || '', o: r[12] || ''
+        });
+        var num = parseInt(String(r[0]).replace(/^MH-/, ''), 10);
+        if (!isNaN(num) && num > maxSeq) maxSeq = num;
+    }
+    if (!recs.length) throw new Error('empty file');
+    return { records: recs, seq: maxSeq + 1 };
+}
+
+function downloadBackup() {
+    var blob = new Blob([backupCsv()], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'نسخة-احتياطية-' + todayStr() + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+function bindHome() {
+    var dl = document.getElementById('dl-backup');
+    if (dl) dl.addEventListener('click', downloadBackup);
+    var rb = document.getElementById('restore-btn'), rf = document.getElementById('restore-file');
+    if (rb && rf) {
+        rb.addEventListener('click', function () { rf.click(); });
+        rf.addEventListener('change', function () {
+            var file = rf.files && rf.files[0];
+            if (!file) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+                var msg = document.getElementById('backup-msg');
+                try {
+                    var restored = restoreCsv(reader.result);
+                    if (!window.confirm('هيتم استبدال كل السجلات الحالية بالنسخة اللي في الملف (' + restored.records.length + ' جهاز). متأكد؟')) return;
+                    state = restored;
+                    persist();
+                    render();
+                } catch (e) {
+                    if (msg) msg.innerHTML = '<div class="callout callout-danger"><strong>الملف مش مظبوط</strong>اختار ملف النسخة الاحتياطية اللي نزّلته من البرنامج.</div>';
+                }
+            };
+            reader.readAsText(file, 'utf-8');
+        });
+    }
+}
+
+/* ---------- الستيكر كصورة ---------- */
+function stickerCanvas(rec) {
+    var W = 600, H = 400;
+    var cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    var ctx = cv.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(4, 4, W - 8, H - 8);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#000000';
+    ctx.textAlign = 'center';
+    ctx.direction = 'rtl';
+    ctx.font = 'bold 25px sans-serif';
+    ctx.fillText('المركز الهندسي لصيانة الشاشات', W / 2, 44);
+    ctx.font = '17px sans-serif';
+    ctx.fillText('للاستعلام اتصل: ' + SHOP_PHONE, W / 2, 74);
+    ctx.beginPath();
+    ctx.moveTo(16, 92);
+    ctx.lineTo(W - 16, 92);
+    ctx.stroke();
+    var qr = qrcode(0, 'M');
+    qr.addData(stickerWaLink(rec));
+    qr.make();
+    var n = qr.getModuleCount(), cell = 5, quiet = 2 * cell, total = (n + 4) * cell;
+    var qx = W - 24 - total, qy = 110;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(qx, qy, total, total);
+    ctx.fillStyle = '#000000';
+    for (var r = 0; r < n; r++) {
+        for (var c = 0; c < n; c++) {
+            if (qr.isDark(r, c)) ctx.fillRect(qx + quiet + c * cell, qy + quiet + r * cell, cell, cell);
+        }
+    }
+    var tx = qx - 24;
+    var ty = qy + 34;
+    ctx.textAlign = 'right';
+    ctx.direction = 'rtl';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText(rec.i, tx, ty);
+    ty += 34;
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText(rec.n, tx, ty);
+    ty += 30;
+    ctx.font = '18px sans-serif';
+    ctx.direction = 'ltr';
+    ctx.fillText(rec.p, tx, ty);
+    ctx.direction = 'rtl';
+    ty += 28;
+    [rec.b, rec.z, rec.f, rec.o].forEach(function (line) {
+        if (line) { ctx.fillText(line, tx, ty); ty += 27; }
+    });
+    ctx.font = 'bold 21px sans-serif';
+    ctx.fillText('ضمان عام', tx, Math.max(ty + 8, H - 30) > H - 24 ? H - 24 : Math.max(ty + 8, H - 30));
+    return cv;
+}
+
+function downloadSticker(rec) {
+    stickerCanvas(rec).toBlob(function (blob) {
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'sticker-' + rec.i + '.png';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    });
+}
+
 var SAMPLE = { i: 'MH-1001', n: 'أحمد محمد', p: '01201893909', b: 'سامسونج', z: '٤٣ بوصة', f: 'شاشة مكسورة', c: '350', x: '180', d: todayStr(), s: 'received', o: '', rd: '', dd: '' };
 
 /* ---------- التوجيه ---------- */
@@ -430,7 +605,7 @@ function render() {
     } else if (hash.indexOf('#/sticker-sample') === 0) {
         view.innerHTML = groupHtml('الستيكر', '<div class="rp-sticker-wrap">' + stickerHtml(SAMPLE) + '</div>', true); navName = 'home';
     } else {
-        view.innerHTML = viewHome(); navName = 'home';
+        view.innerHTML = viewHome(); navName = 'home'; bindHome();
     }
     var nav = document.getElementById('nav');
     var items = [['#/', 'home', 'الرئيسية'], ['#/new', 'new', 'جهاز جديد'], ['#/scan', 'scan', 'مسح'], ['#/report', 'report', 'التقرير']];
