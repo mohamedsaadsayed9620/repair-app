@@ -1,4 +1,4 @@
-var CACHE = 'mh-repair-v1';
+var CACHE = 'mh-repair-v2';
 var ASSETS = [
   './',
   './index.html',
