@@ -1,0 +1,17 @@
+{
+  "name": "استلام الشاشات - المركز الهندسي",
+  "short_name": "استلام الشاشات",
+  "description": "سجّل الجهاز والعميل، اطبع ستيكر باركود، وامسحه بموبايلك.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fdfcfb",
+  "theme_color": "#c95f5b",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
