@@ -1,4 +1,4 @@
-var CACHE = 'mh-repair-v2';
+var CACHE = 'mh-repair-v3';
 var ASSETS = [
   './',
   './index.html',
@@ -26,17 +26,18 @@ self.addEventListener('activate', function (e) {
 
 self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
+  var same = new URL(e.request.url).origin === self.location.origin;
+  if (!same) return;
   e.respondWith(
-    caches.match(e.request).then(function (hit) {
-      return hit || fetch(e.request).then(function (res) {
-        if (res && res.ok && new URL(e.request.url).origin === self.location.origin) {
-          var copy = res.clone();
-          caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
-        }
-        return res;
-      }).catch(function () {
-        if (e.request.mode === 'navigate') return caches.match('./index.html');
-        return Response.error();
+    fetch(e.request).then(function (res) {
+      if (res && res.ok) {
+        var copy = res.clone();
+        caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
+      }
+      return res;
+    }).catch(function () {
+      return caches.match(e.request, { ignoreSearch: true }).then(function (hit) {
+        return hit || (e.request.mode === 'navigate' ? caches.match('./index.html') : Response.error());
       });
     })
   );

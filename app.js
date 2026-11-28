@@ -17,13 +17,23 @@ function todayStr() {
 function load() {
     try {
         var d = JSON.parse(localStorage.getItem(STORE_KEY));
-        if (d && Array.isArray(d.records)) return { records: d.records, seq: typeof d.seq === 'number' ? d.seq : 1001 };
+        if (d && Array.isArray(d.records)) return {
+            records: d.records, seq: typeof d.seq === 'number' ? d.seq : 1001,
+            exps: Array.isArray(d.exps) ? d.exps : [], cats: Array.isArray(d.cats) ? d.cats : [],
+            eseq: typeof d.eseq === 'number' ? d.eseq : 1
+        };
     } catch (e) { /* storage unavailable or corrupt */ }
-    return { records: [], seq: 1001 };
+    return { records: [], seq: 1001, exps: [], cats: [], eseq: 1 };
 }
 
 var state = load();
 var camStream = null;
+var DEFAULT_CATS = ['كهرباء', 'مياه', 'إيجار', 'إنترنت', 'مرتبات', 'أدوات وعدة', 'أخرى'];
+function allCats() { return DEFAULT_CATS.concat(state.cats.filter(function (c) { return DEFAULT_CATS.indexOf(c) < 0; })); }
+function sumExps(list) { return list.reduce(function (t, e) { return t + (parseFloat(e.a) || 0); }, 0); }
+function monthOf(m) { return state.exps.filter(function (e) { return String(e.d).indexOf(m) === 0; }).sort(function (x, y) { return x.d < y.d ? 1 : x.d > y.d ? -1 : y.k - x.k; }); }
+var reportMonth = '';
+
 
 function persist() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
@@ -394,26 +404,85 @@ function startCam() {
     });
 }
 
+function viewExpenses() {
+    var month = todayStr().slice(0, 7);
+    var cats = allCats();
+    var opts = cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('');
+    var form = '<div class="field"><label for="x-cat">البند</label><select id="x-cat" class="sel">' + opts + '<option value="__new">+ بند جديد...</option></select></div>' +
+        '<div class="field" id="x-newcat-wrap" style="display:none"><label for="x-newcat">اسم البند الجديد</label><input id="x-newcat"></div>' +
+        fieldHtml('x-amt', 'المبلغ بالجنيه', '', 'inputmode="decimal" dir="ltr"') +
+        fieldHtml('x-date', 'التاريخ', todayStr(), 'dir="ltr"') +
+        fieldHtml('x-note', 'ملاحظة (اختياري)', '') +
+        '<div id="x-err"></div><button type="button" class="btn btn-primary" id="x-save">احفظ المصروف</button>';
+    var html = groupHtml('إضافة مصروف محل', form, true);
+    var list = monthOf(month);
+    var byCat = {};
+    list.forEach(function (e) { byCat[e.c] = (byCat[e.c] || 0) + (parseFloat(e.a) || 0); });
+    var catFacts = Object.keys(byCat).map(function (c) { return { label: c, value: byCat[c] + ' جنيه' }; });
+    catFacts.push({ label: 'إجمالي الشهر ده', value: sumExps(list) + ' جنيه' });
+    html += groupHtml('مصاريف الشهر ده', list.length ? factsHtml(catFacts) : '<p>لسه مفيش مصاريف الشهر ده.</p>', true);
+    var items = list.length ? '<div class="rp-list">' + list.map(function (e) {
+        return '<div class="rp-item rp-item-static"><span class="rp-item-main"><span class="rp-item-name">' + esc(e.c) + '</span>' +
+            '<span class="rp-item-detail">' + esc([e.d, e.n].filter(Boolean).join(' · ')) + '</span></span>' +
+            '<span class="rp-item-value">' + esc(e.a) + ' ج</span>' +
+            '<button type="button" class="btn btn-ghost" data-delexp="' + e.k + '" aria-label="مسح">مسح</button></div>';
+    }).join('') + '</div>' : '';
+    if (items) html += groupHtml('تفاصيل المصاريف', items, true);
+    return html;
+}
+
+function bindExpenses() {
+    var sel = document.getElementById('x-cat');
+    sel.addEventListener('change', function () {
+        document.getElementById('x-newcat-wrap').style.display = sel.value === '__new' ? '' : 'none';
+    });
+    document.getElementById('x-save').addEventListener('click', function () {
+        var cat = sel.value === '__new' ? fieldVal('x-newcat') : sel.value;
+        var amt = parseFloat(fieldVal('x-amt').replace(/[٠-٩]/g, function (ch) { return String('٠١٢٣٤٥٦٧٨٩'.indexOf(ch)); }));
+        if (!cat || !(amt > 0)) {
+            document.getElementById('x-err').innerHTML = '<div class="callout callout-danger"><strong>كمّل البيانات</strong>اختار البند واكتب المبلغ.</div>';
+            return;
+        }
+        if (allCats().indexOf(cat) < 0) state.cats.push(cat);
+        state.exps.push({ k: state.eseq, d: fieldVal('x-date') || todayStr(), c: cat, a: String(amt), n: fieldVal('x-note') });
+        state.eseq += 1;
+        persist();
+        render();
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-delexp]'), function (b) {
+        b.addEventListener('click', function () {
+            if (!window.confirm('تمسح المصروف ده؟')) return;
+            var k = parseInt(b.getAttribute('data-delexp'), 10);
+            state.exps = state.exps.filter(function (e) { return e.k !== k; });
+            persist(); render();
+        });
+    });
+}
+
 function viewReport() {
     var today = todayStr();
-    var month = today.slice(0, 7);
+    var month = reportMonth || today.slice(0, 7);
     var recs = allRecords();
     var todays = recs.filter(function (r) { return r.d === today; });
     var monthReceived = recs.filter(function (r) { return r.d.indexOf(month) === 0; });
     var monthDelivered = recs.filter(function (r) { return r.dd && r.dd.indexOf(month) === 0; });
     var revenue = sumCosts(monthDelivered);
     var expenses = monthDelivered.reduce(function (t, r) { return t + (parseFloat(r.x) || 0); }, 0);
+    var shopList = monthOf(month);
+    var shopTotal = sumExps(shopList);
     var lastDelivered = recs.filter(function (r) { return r.s === 'delivered'; }).slice(0, 10);
-    var html = groupHtml('تقرير النهارده', factsHtml([
+    var html = groupHtml('اختار الشهر', '<div class="field"><input type="month" id="r-month" value="' + esc(month) + '" dir="ltr"></div>', true);
+    html += groupHtml('تقرير النهارده', factsHtml([
         { label: 'أجهزة اتسجلت', value: String(todays.length) },
         { label: 'قيمة شغل النهارده', value: sumCosts(todays) + ' جنيه' },
     ]), true);
-    html += groupHtml('الشهر ده', factsHtml([
+    html += groupHtml('الشهر ' + month, factsHtml([
         { label: 'أجهزة اتسجلت', value: String(monthReceived.length) },
         { label: 'أجهزة اتسلّمت', value: String(monthDelivered.length) },
         { label: 'الإيراد', value: revenue + ' جنيه' },
-        { label: 'المصاريف', value: expenses + ' جنيه' },
-        { label: 'الصافي', value: (revenue - expenses) + ' جنيه' },
+        { label: 'مصاريف الأجهزة (قطع غيار)', value: expenses + ' جنيه' },
+        { label: 'مصاريف المحل (كهرباء، ميه، إيجار...)', value: shopTotal + ' جنيه' },
+        { label: 'صافي الربح بعد كل المصاريف', value: (revenue - expenses - shopTotal) + ' جنيه' },
     ]), true);
     var list = lastDelivered.length === 0
         ? '<p>لسه مفيش أجهزة اتسلّمت.</p>'
@@ -432,6 +501,11 @@ function backupCsv() {
     allRecords().forEach(function (r) {
         lines.push([r.i, r.n, r.p, r.b, r.z, r.f, r.c, r.x, r.d, STATUS_LABEL[r.s] || r.s, r.rd, r.dd, r.o].map(q).join(','));
     });
+    if (state.exps.length) {
+        lines.push('');
+        lines.push(['exp_id', 'date', 'category', 'amount', 'note'].map(q).join(','));
+        state.exps.forEach(function (e) { lines.push([e.k, e.d, e.c, e.a, e.n].map(q).join(',')); });
+    }
     return '\ufeff' + lines.join('\r\n');
 }
 
@@ -462,8 +536,18 @@ function restoreCsv(text) {
     var revStatus = {};
     Object.keys(STATUS_LABEL).forEach(function (k) { revStatus[STATUS_LABEL[k]] = k; });
     var recs = [], maxSeq = 1000;
+    var exps = [], cats = [], eseq = 1, inExp = false;
     for (var i = 1; i < rows.length; i++) {
         var r = rows[i];
+        if (r[0] === 'exp_id') { inExp = true; continue; }
+        if (inExp) {
+            var kk = parseInt(r[0], 10);
+            if (isNaN(kk)) continue;
+            exps.push({ k: kk, d: r[1] || todayStr(), c: r[2] || 'أخرى', a: r[3] || '0', n: r[4] || '' });
+            if (DEFAULT_CATS.indexOf(r[2]) < 0 && cats.indexOf(r[2]) < 0 && r[2]) cats.push(r[2]);
+            if (kk >= eseq) eseq = kk + 1;
+            continue;
+        }
         if (!r[0]) continue;
         recs.push({
             i: r[0], n: r[1] || '', p: r[2] || '', b: r[3] || '', z: r[4] || '', f: r[5] || '',
@@ -474,7 +558,7 @@ function restoreCsv(text) {
         if (!isNaN(num) && num > maxSeq) maxSeq = num;
     }
     if (!recs.length) throw new Error('empty file');
-    return { records: recs, seq: maxSeq + 1 };
+    return { records: recs, seq: maxSeq + 1, exps: exps, cats: cats, eseq: eseq };
 }
 
 function downloadBackup() {
@@ -595,7 +679,12 @@ function render() {
     var navName = 'home';
     if (hash.indexOf('#/new') === 0) { view.innerHTML = viewNew(); navName = 'new'; bindNew(); }
     else if (hash.indexOf('#/scan') === 0) { view.innerHTML = viewScan(); navName = 'scan'; bindScan(); }
-    else if (hash.indexOf('#/report') === 0) { view.innerHTML = viewReport(); navName = 'report'; }
+    else if (hash.indexOf('#/expenses') === 0) { view.innerHTML = viewExpenses(); navName = 'exp'; bindExpenses(); }
+    else if (hash.indexOf('#/report') === 0) {
+        view.innerHTML = viewReport(); navName = 'report';
+        var rm = document.getElementById('r-month');
+        if (rm) rm.addEventListener('change', function () { reportMonth = rm.value; render(); });
+    }
     else if (hash.indexOf('#/device/') === 0) {
         var id = decodeURIComponent(hash.slice('#/device/'.length));
         view.innerHTML = viewDevice(id); navName = 'home'; bindDevice(id);
@@ -608,7 +697,7 @@ function render() {
         view.innerHTML = viewHome(); navName = 'home'; bindHome();
     }
     var nav = document.getElementById('nav');
-    var items = [['#/', 'home', 'الرئيسية'], ['#/new', 'new', 'جهاز جديد'], ['#/scan', 'scan', 'مسح'], ['#/report', 'report', 'التقرير']];
+    var items = [['#/', 'home', 'الرئيسية'], ['#/new', 'new', 'جهاز جديد'], ['#/scan', 'scan', 'مسح'], ['#/expenses', 'exp', 'مصاريف المحل'], ['#/report', 'report', 'التقرير']];
     nav.innerHTML = items.map(function (it) {
         return '<button type="button" data-nav="' + it[0] + '" aria-current="' + (navName === it[1] ? 'page' : 'false') + '">' + it[2] + '</button>';
     }).join('');
@@ -622,5 +711,13 @@ function render() {
 }
 
 window.addEventListener('hashchange', render);
+if (navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(function () {}); }
+var connEl = null;
+function showConn() {
+    if (!connEl) { connEl = document.createElement('div'); connEl.style.cssText = 'position:fixed;bottom:8px;left:8px;font-size:12px;padding:4px 10px;border-radius:999px;background:#fff;border:1px solid #e9e1dc;color:#4d3533;z-index:9'; document.body.appendChild(connEl); }
+    connEl.textContent = navigator.onLine ? '● أونلاين' : '● أوفلاين (شغال عادي)';
+    connEl.style.color = navigator.onLine ? '#3d7a6d' : '#b3261e';
+}
+window.addEventListener('online', showConn); window.addEventListener('offline', showConn); showConn();
 render();
 })();
