@@ -32,7 +32,6 @@ var DEFAULT_CATS = ['كهرباء', 'مياه', 'إيجار', 'إنترنت', '�
 function allCats() { return DEFAULT_CATS.concat(state.cats.filter(function (c) { return DEFAULT_CATS.indexOf(c) < 0; })); }
 function sumExps(list) { return list.reduce(function (t, e) { return t + (parseFloat(e.a) || 0); }, 0); }
 function monthOf(m) { return state.exps.filter(function (e) { return String(e.d).indexOf(m) === 0; }).sort(function (x, y) { return x.d < y.d ? 1 : x.d > y.d ? -1 : y.k - x.k; }); }
-var reportMonth = '';
 
 
 function persist() {
@@ -467,35 +466,36 @@ function bindExpenses() {
     });
 }
 
+var reportFrom = '', reportTo = '';
 function viewReport() {
     var today = todayStr();
-    var month = reportMonth || today.slice(0, 7);
+    if (!reportFrom) reportFrom = today.slice(0, 8) + '01';
+    if (!reportTo) reportTo = today;
+    var from = reportFrom, to = reportTo;
+    if (from > to) { var tmp = from; from = to; to = tmp; }
+    var inR = function (d) { return !!d && String(d).slice(0, 10) >= from && String(d).slice(0, 10) <= to; };
     var recs = allRecords();
-    var todays = recs.filter(function (r) { return r.d === today; });
-    var monthReceived = recs.filter(function (r) { return r.d.indexOf(month) === 0; });
-    var monthDelivered = recs.filter(function (r) { return r.dd && r.dd.indexOf(month) === 0; });
-    var revenue = sumCosts(monthDelivered);
-    var expenses = monthDelivered.reduce(function (t, r) { return t + (parseFloat(r.x) || 0); }, 0);
-    var shopList = monthOf(month);
+    var received = recs.filter(function (r) { return inR(r.d); });
+    var delivered = recs.filter(function (r) { return r.s === 'delivered' && inR(r.dd); });
+    var revenue = sumCosts(delivered);
+    var expenses = delivered.reduce(function (t, r) { return t + (parseFloat(r.x) || 0); }, 0);
+    var shopList = state.exps.filter(function (e) { return inR(e.d); });
     var shopTotal = sumExps(shopList);
-    var lastDelivered = recs.filter(function (r) { return r.s === 'delivered'; }).slice(0, 10);
-    var html = groupHtml('اختار الشهر', '<div class="field"><input type="month" id="r-month" value="' + esc(month) + '" dir="ltr"></div>', true);
-    html += groupHtml('تقرير النهارده', factsHtml([
-        { label: 'أجهزة اتسجلت', value: String(todays.length) },
-        { label: 'قيمة شغل النهارده', value: sumCosts(todays) + ' جنيه' },
-    ]), true);
-    html += groupHtml('الشهر ' + month, factsHtml([
-        { label: 'أجهزة اتسجلت', value: String(monthReceived.length) },
-        { label: 'أجهزة اتسلّمت', value: String(monthDelivered.length) },
+    var html = groupHtml('اختار الفترة', '<div class="field"><label>من</label><input type="date" id="r-from" value="' + esc(from) + '" dir="ltr"></div>' +
+        '<div class="field"><label>إلى</label><input type="date" id="r-to" value="' + esc(to) + '" dir="ltr"></div>' +
+        '<div class="field"><button type="button" class="btn" id="r-today">النهارده</button> <button type="button" class="btn" id="r-month">الشهر ده</button></div>', true);
+    html += groupHtml('الفترة من ' + from + ' إلى ' + to, factsHtml([
+        { label: 'أجهزة اتسجلت', value: String(received.length) },
+        { label: 'أجهزة اتسلّمت', value: String(delivered.length) },
         { label: 'الإيراد', value: revenue + ' جنيه' },
         { label: 'مصاريف الأجهزة (قطع غيار)', value: expenses + ' جنيه' },
         { label: 'مصاريف المحل (كهرباء، ميه، إيجار...)', value: shopTotal + ' جنيه' },
         { label: 'صافي الربح بعد كل المصاريف', value: (revenue - expenses - shopTotal) + ' جنيه' },
     ]), true);
-    var list = lastDelivered.length === 0
-        ? '<p>لسه مفيش أجهزة اتسلّمت.</p>'
-        : '<div class="rp-list">' + lastDelivered.map(function (r) { return itemHtml(r, false); }).join('') + '</div>';
-    html += groupHtml('آخر الأجهزة المسلّمة', list, true);
+    var list = delivered.length === 0
+        ? '<p>مفيش أجهزة اتسلّمت في الفترة دي.</p>'
+        : '<div class="rp-list">' + delivered.map(function (r) { return itemHtml(r, false); }).join('') + '</div>';
+    html += groupHtml('الأجهزة المسلّمة في الفترة', list, true);
     return html;
 }
 
@@ -707,8 +707,12 @@ function render() {
     else if (hash.indexOf('#/expenses') === 0) { view.innerHTML = viewExpenses(); navName = 'exp'; bindExpenses(); }
     else if (hash.indexOf('#/report') === 0) {
         view.innerHTML = viewReport(); navName = 'report';
-        var rm = document.getElementById('r-month');
-        if (rm) rm.addEventListener('change', function () { reportMonth = rm.value; render(); });
+        var rf = document.getElementById('r-from'), rt = document.getElementById('r-to');
+        if (rf) rf.addEventListener('change', function () { reportFrom = rf.value; render(); });
+        if (rt) rt.addEventListener('change', function () { reportTo = rt.value; render(); });
+        var b1 = document.getElementById('r-today'), b2 = document.getElementById('r-month');
+        if (b1) b1.addEventListener('click', function () { reportFrom = reportTo = todayStr(); render(); });
+        if (b2) b2.addEventListener('click', function () { reportFrom = todayStr().slice(0, 8) + '01'; reportTo = todayStr(); render(); });
     }
     else if (hash.indexOf('#/device/') === 0) {
         var id = decodeURIComponent(hash.slice('#/device/'.length));
